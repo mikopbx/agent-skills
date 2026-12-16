@@ -1,6 +1,6 @@
 ---
 name: mikopbx-quality-gate
-description: Pre-commit quality gate for MikoPBX Core and module work done by AI agents - a diff review checklist tuned for LLM-generated code (reimplemented helpers, hallucinated defaults, leftover TODOs, broken patterns, security), plus ready-to-install hooks that block `git commit` until the review was done and the translation catalogs are consistent, and a read deny-list that keeps generated and vendored files out of the agent's context. Use before committing, when asked to review a diff, or when setting up agent hooks in a MikoPBX checkout.
+description: Pre-commit quality gate for MikoPBX Core and module work done by AI agents - a diff review checklist tuned for LLM-generated code (reimplemented helpers, hallucinated defaults, leftover TODOs, broken patterns, security), plus ready-to-install hooks that check the translation catalogs and PHP syntax of what is committed and ask for a review before each commit, and a read deny-list that keeps generated and vendored files out of the agent's context. Use before committing, when asked to review a diff, or when setting up agent hooks in a MikoPBX checkout.
 license: GPL-3.0-or-later
 allowed-tools: Bash, Read, Grep, Glob
 ---
@@ -11,9 +11,10 @@ Three parts, usable separately:
 
 1. **Review checklist** (below) - works in any agent. Run it on your own diff before every commit,
    or hand it to a reviewer sub-agent.
-2. **Commit hooks** (`hooks/`) - for Claude Code. They block `git commit` until the review was
-   done and the translation catalogs pass `translations/scripts/check-catalogs.js`.
-   `scripts/git-pre-commit.sh` gives the same checks as a plain git hook for every other agent.
+2. **Commit hooks** - a native git `pre-commit` hook (`scripts/git-pre-commit.sh`, any agent)
+   that checks the translation catalogs and PHP syntax of what is committed, and Claude Code
+   hooks (`hooks/`) that also ask for a review before every commit. See the guarantees table in
+   section 2: catalogs and lint are deterministic, the review is not enforced.
 3. **Read deny-list** (`reference/claude-code-settings.example.json`) - keeps compiled JS,
    vendored code, databases and sound files out of the context window.
 
@@ -114,6 +115,29 @@ project's existing choices; flag inconsistencies, do not impose outside "best pr
 
 ## 2. Commit hooks
 
+### What is guaranteed
+
+| Check | Guarantee | Where it runs |
+|-------|-----------|---------------|
+| Translation catalogs | Deterministic. Checks the Git index - exactly what is committed - including deletions. Fails closed: if the checker, `node` or `php` is missing or crashes while catalogs are being committed, the commit is blocked. | Claude Code hook for plain `git commit`; native git hook for every commit |
+| `php -l` on staged PHP | Deterministic, index content, lint only (nothing is executed). | native git hook |
+| Review | **Not enforced.** The agent creates the review flag itself; the hook only makes skipping the review a deliberate act. | Claude Code hook |
+
+### Trusted code boundary
+
+Loading a PHP catalog with `require` executes it. The catalog checker therefore never executes a
+file unless the PHP tokenizer (which runs nothing) has proved it is a standalone literal array:
+only `<?php`, `declare(strict_types=1);`, comments, `return [...]`/`return array(...)`, literal
+strings and numbers, `=>` and `,`. Variables, calls, includes, concatenation, interpolated
+strings and heredocs are rejected with an error, without running the file. Core and module
+catalogs are literal arrays already (all 416 Core catalogs pass), so this costs nothing.
+
+What still runs: the skill's own scripts, Git, `php -l` (lint), and the repository's other Git
+hooks. Install the hooks in checkouts you work on yourself. When you review someone else's
+branch, do it in a separate clone without your hooks (or with `core.hooksPath` pointing to an
+empty directory), and never point `QUALITY_GATE_CATALOG_CHECK` at a script from the checkout
+under review.
+
 ### Claude Code
 
 Install this skill and `translations` into the project (`.claude/skills/`), then merge
@@ -121,42 +145,54 @@ Install this skill and `translations` into the project (`.claude/skills/`), then
 
 | Hook | Event | What it does |
 |------|-------|--------------|
-| `hooks/pre-commit-gate.js` | `PreToolUse` on `Bash` | On `git commit`: runs the catalog check on staged `Messages` files and blocks on errors; then blocks until the review flag exists. |
-| `hooks/post-commit-cleanup.js` | `PostToolUse` on `Bash` | Deletes the flags only after a commit actually created a new `HEAD`. |
+| `hooks/pre-commit-gate.js` | `PreToolUse` on `Bash` | On `git commit`: resolves the repository the commit runs in, runs the catalog check on the index, then blocks until the review flag exists. |
+| `hooks/post-commit-cleanup.js` | `PostToolUse` on `Bash` | Deletes that repository's flags only after its `HEAD` actually moved. |
+
+Flags live in the Git directory of the repository being committed:
+`$(git rev-parse --git-path quality-gate)/` (usually `.git/quality-gate/`). They are bound to
+that work tree, are never committed and need no `.gitignore` entry. The hook prints the exact
+path when it blocks.
 
 Flow inside the agent: commit is blocked → agent reviews the diff with the checklist above (or a
-sub-agent) → fixes criticals → writes `.claude/.review-pass` → retries the commit → after a
-successful commit the flag is removed, so the next commit needs a new review.
+sub-agent) → fixes criticals → creates `.review-pass` in the flag directory → retries the commit →
+after a successful commit the flag is removed, so the next commit needs a new review.
 
-The review flag is a speed bump, not enforcement: the agent writes it itself. The catalog check
-is deterministic. If a catalog problem is intentional (for example a module that deliberately
-ships a partial translation), write `.claude/.translations-pass` to skip the catalog check once.
+Command forms:
+- `git commit ...` and `git -C <literal path> commit ...` are analysed for the repository they
+  actually commit to.
+- `git commit -a`, `-i`, `-o`, `-p` or with pathspecs: Git builds the final index itself, so
+  the catalog check must run in the native hook (below). If catalogs may be included and the
+  native hook is not installed, or `--no-verify` is used, the commit is blocked.
+- Forms the hook cannot analyse - `cd dir && git commit`, `bash -c "git commit"`, subshells,
+  several commits in one command, `--git-dir`/`--work-tree` - are blocked with a request to run
+  a plain `git commit` / `git -C <dir> commit`.
 
-Add the flags to `.gitignore`:
-
-```gitignore
-.claude/.review-pass
-.claude/.translations-pass
-.claude/.gate-head
-```
+If a catalog problem is intentional (for example a module that deliberately ships a partial
+translation), create `.translations-pass` in the flag directory to skip the catalog check for one
+commit.
 
 Environment variables:
-- `QUALITY_GATE_FLAG_DIR` - where flags live (default `$CLAUDE_PROJECT_DIR/.claude`);
 - `QUALITY_GATE_CATALOG_CHECK` - path to `check-catalogs.js` if `translations` is not installed
   next to this skill;
 - `QUALITY_GATE_SKIP_REVIEW=1` - keep only the deterministic catalog check.
 
 ### Any agent (Codex, Gemini CLI, Cursor, ...) or humans
 
-`scripts/git-pre-commit.sh` runs `php -l` on staged PHP files and the catalog check. Install it as
-a git hook in the checkout:
+`scripts/git-pre-commit.sh` runs `php -l` on staged PHP files and the catalog check against the
+index Git is about to commit (also for `commit -a` and pathspec commits). It fails closed when
+`php`, `node` or the checker is missing and the check is needed. Install it from inside the
+checkout:
 
 ```bash
-ln -sf "$(pwd)/.agents/skills/mikopbx-quality-gate/scripts/git-pre-commit.sh" .git/hooks/pre-commit
+bash <skills dir>/mikopbx-quality-gate/scripts/install-git-hook.sh
 ```
 
-(adjust the path to wherever the skills are installed). Git hooks cannot force a review; ask the
-agent in `AGENTS.md` to run the checklist above before committing.
+The installer finds the hooks directory through Git (linked worktrees, `core.hooksPath`) and never
+overwrites an existing `pre-commit` hook - it prints the line to add to it instead. Use it in
+Claude Code too: it is what covers `commit -a` and pathspec commits.
+
+Git hooks cannot force a review; ask the agent in `AGENTS.md` to run the checklist above before
+committing. `git commit --no-verify` skips native hooks.
 
 ## 3. Read deny-list
 
