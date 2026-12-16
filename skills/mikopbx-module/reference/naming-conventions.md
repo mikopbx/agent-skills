@@ -43,6 +43,7 @@ Modules\{ModuleID}\App\Forms    → App/Forms/
 | Table name | `m_{Entity}` (auto from model) | `m_BlackListNumbers` |
 | DB connection | `{moduleId}_module_db` (auto) | `ModuleBlackList_module_db` |
 | Primary key | `id` (integer, auto-increment) | — |
+| Column name | `snake_case`; never starts with `not`, never equals a PHQL keyword (anti-pattern #32) | `comment`, `sort_order` (not `notes`, `order`) |
 
 ## Files
 

@@ -68,6 +68,23 @@ class {Entity} extends ModulesModelsBase
 
 **Important:** Primary key `$id` is always untyped (`public $id;`). Other column properties use `?string` or `?int` with defaults. This follows the Phalcon ORM / MikoPBX core model convention.
 
+## Column Names and PHQL
+
+The PHQL lexer reads some column names as keywords (verified on Phalcon 5.9.3):
+
+- **Never start a column name with `not`** — `note`, `notes`, `note_text`,
+  `notify_email`, `not_active` all break unbracketed queries: `note_text = :t:`
+  fails with `Column 'e_text' doesn't belong to any of the selected models`.
+  Use `comment`, `memo`, `remark`, `alert_email`, `inactive` instead.
+- **Never name a column after a PHQL keyword** — `order`, `limit`, `group`,
+  `offset`, `from`, `where`, `in`, `is`, `like`, `as`, `on`, `by`, `set`, `values`,
+  `case`, `end`, `asc`, `desc`, … (`sort_order`, `max_items`, `group_id` are fine).
+- **Always bracket column names in PHQL strings**, whatever the name:
+  `'conditions' => '[note_text] = :text:'`, `'order' => '[priority] DESC'`,
+  `->where('[status] = :s:')`. Brackets always work.
+
+See anti-pattern #32 in `reference/anti-patterns.md` for the detector.
+
 ## Relations
 
 ```php

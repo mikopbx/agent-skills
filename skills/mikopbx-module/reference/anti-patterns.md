@@ -595,6 +595,59 @@ php scripts/validate-rest-api-translations.php {module_dir}
 
 ---
 
+## 32. [HIGH] Unbracketed column names that PHQL reads as a keyword
+
+**Detection:**
+```bash
+# 1) Query strings that use a column starting with "not" without [brackets]
+#    (conditions / order / columns / query builder / raw PHQL).
+#    Array keys are stripped first so bind keys like 'notify' => do not match.
+#    Review each hit: an English message on the same line ("nothing is ...")
+#    can be a false positive.
+grep -rnE --include='*.php' \
+  "conditions|'order'|'columns'|find(First)?\(|->(where|andWhere|orWhere|columns|orderBy|groupBy)\(|(execute|create)Query\(" . \
+  | sed -E "s/['\"][A-Za-z0-9_]+['\"][[:space:]]*=>//g" \
+  | grep -iE "(^|[^A-Za-z0-9_:\$.>[-])not[A-Za-z0-9_]+[[:space:]]*(=|<|>|!|,|[[:space:]](is|in|like|between|not|asc|desc)([[:space:]]|\$))|['\"]not[A-Za-z0-9_]+['\"]"
+
+# 2) Model properties whose name starts with "not" or equals a PHQL keyword
+grep -rniE --include='*.php' \
+  'public[^$;]*\$(not[a-z0-9_]+|not|or|and|in|is|like|as|between|limit|order|group|select|from|where|offset|asc|desc|on|all|by|set|values|case|end)[[:space:]]*[;=]' Models/
+```
+Every hit of (2) is a column that must be bracketed in every query; then run (1)
+or search the module for that column name.
+
+**Problem:** The PHQL lexer matches keywords without a word boundary. Verified on
+Phalcon 5.9.3 (MikoPBX 2026.3):
+
+| Column name | Unbracketed in `conditions` / `order` / `columns` | Bracketed `[...]` |
+|---|---|---|
+| Starts with `not`, any case, with or without `_` (`not_flag`, `note_text`, `notes`, `Notes`, `nothing`) | `Column 'e_text' doesn't belong to any of the selected models` (rest of the name after `NOT`) | OK |
+| Equals a keyword (`order`, `limit`, `group`, `offset`, `select`, `from`, `where`, `and`, `or`, `not`, `in`, `is`, `like`, `as`, `between`, `on`, `all`, `by`, `set`, `values`, `case`, `end`, `asc`, `desc`) | `Syntax error, unexpected token ORDER, …` | OK |
+| Other keyword prefixes (`or_`, `and_`, `in_`, `is_`, `like_`, `between_`, `as_`, `null_`, `limit_`, `order_`, `select_`, `ordering`, `isActive`, `nullable`, …); `null`, `true`, `false` | OK | OK |
+
+The failure appears only at runtime, often on a rarely used path (module enable,
+a filter, a report), and the message points at a column that does not exist, so
+it is hard to trace back. Magic finders (`findFirstByNoteText()`) are not affected.
+
+```php
+// BEFORE — fails: Column 'e_text' doesn't belong to any of the selected models
+$row  = Notes::findFirst(['conditions' => 'note_text = :text:', 'bind' => ['text' => $text]]);
+$rows = Notes::find(['order' => 'notes DESC']);
+
+// AFTER — bracket every column name in PHQL strings
+$row  = Notes::findFirst(['conditions' => '[note_text] = :text:', 'bind' => ['text' => $text]]);
+$rows = Notes::find(['order' => '[notes] DESC']);
+```
+
+**Fix:** Wrap column names in `[...]` in every `conditions`, `order`, `columns`
+string and in query-builder `where()` / `orderBy()` / `columns()`. Brackets always
+work, so apply them in generated code by default. For new tables, do not name
+columns with a `not` prefix or after a PHQL keyword (`comment`/`memo` instead of
+`note`/`notes`, `sort_order` instead of `order`); renaming an existing column needs
+a migration, so for released modules prefer adding brackets.
+
+---
+
 # PART 2: SECURITY ANTI-PATTERNS
 
 These patterns can lead to system compromise through installed modules.
