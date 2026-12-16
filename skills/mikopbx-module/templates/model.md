@@ -79,6 +79,8 @@ The PHQL lexer reads some column names as keywords (verified on Phalcon 5.9.3):
 - **Never name a column after a PHQL keyword** — `order`, `limit`, `group`,
   `offset`, `from`, `where`, `in`, `is`, `like`, `as`, `on`, `by`, `set`, `values`,
   `case`, `end`, `asc`, `desc`, … (`sort_order`, `max_items`, `group_id` are fine).
+- **Never name a column `null`, `true` or `false`** — PHQL turns them into SQL
+  literals: `null = :v:` silently returns no rows instead of failing.
 - **Always bracket column names in PHQL strings**, whatever the name:
   `'conditions' => '[note_text] = :text:'`, `'order' => '[priority] DESC'`,
   `->where('[status] = :s:')`. Brackets always work.

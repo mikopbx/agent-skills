@@ -599,31 +599,40 @@ php scripts/validate-rest-api-translations.php {module_dir}
 
 **Detection:**
 ```bash
-# 1) Query strings that use a column starting with "not" without [brackets]
-#    (conditions / order / columns / query builder / raw PHQL).
-#    Array keys are stripped first so bind keys like 'notify' => do not match.
-#    Review each hit: an English message on the same line ("nothing is ...")
-#    can be a false positive.
-grep -rnE --include='*.php' \
-  "conditions|'order'|'columns'|find(First)?\(|->(where|andWhere|orWhere|columns|orderBy|groupBy)\(|(execute|create)Query\(" . \
-  | sed -E "s/['\"][A-Za-z0-9_]+['\"][[:space:]]*=>//g" \
-  | grep -iE "(^|[^A-Za-z0-9_:\$.>[-])not[A-Za-z0-9_]+[[:space:]]*(=|<|>|!|,|[[:space:]](is|in|like|between|not|asc|desc)([[:space:]]|\$))|['\"]not[A-Za-z0-9_]+['\"]"
-
-# 2) Model properties whose name starts with "not" or equals a PHQL keyword
-grep -rniE --include='*.php' \
-  'public[^$;]*\$(not[a-z0-9_]+|not|or|and|in|is|like|as|between|limit|order|group|select|from|where|offset|asc|desc|on|all|by|set|values|case|end)[[:space:]]*[;=]' Models/
+# Run from this skill's directory. Pass `note` as an extra name when the module
+# queries the core Providers / IncomingRoutingTable / OutgoingRoutingTable models.
+sh scripts/detect-phql-keyword-columns.sh {module_dir} [note]
 ```
-Every hit of (2) is a column that must be bracketed in every query; then run (1)
-or search the module for that column name.
+The script takes the risky names from `{module_dir}/Models` (properties that start
+with `not` or equal a PHQL keyword or literal: `order`, `limit`, `null`, `true`, …)
+and lists every PHP line that mentions one of them without `[brackets]`. It does
+not depend on the clause or on line layout, so it finds `'order' => 'notes DESC'`,
+the last name in a `columns` list, a qualified `n.note_text`, and a `conditions`
+value on the line after its key. Comment lines, array keys and indexes,
+`$var`/`->prop`, `:placeholders:`, `[col]` and `new Element('col')` are skipped;
+the remaining hits are candidates, review each one (prose in strings and raw
+SQLite SQL in migrations are expected noise and need no change). Exit code 1
+means candidates were found.
 
-**Problem:** The PHQL lexer matches keywords without a word boundary. Verified on
-Phalcon 5.9.3 (MikoPBX 2026.3):
+Not covered: column names built at runtime (`"$col = :v:"`). Write those as
+`"[$col] = :v:"`.
+
+Fixture: `scripts/fixtures/phql-keyword-columns/` holds the BEFORE/AFTER examples
+below. `sh scripts/detect-phql-keyword-columns.sh scripts/fixtures/phql-keyword-columns note`
+must report the 7 lines marked `// HIT` in `Lib/Before.php` and nothing from
+`Lib/After.php` (checked with BSD grep/awk, GNU grep with mawk, gawk and busybox awk).
+
+**Problem:** The PHQL lexer matches keywords without a word boundary, and it
+turns `null`, `true` and `false` into SQL literals. Verified on Phalcon 5.9.3
+(MikoPBX 2026.3) by comparing result sets of the plain and the bracketed query:
 
 | Column name | Unbracketed in `conditions` / `order` / `columns` | Bracketed `[...]` |
 |---|---|---|
-| Starts with `not`, any case, with or without `_` (`not_flag`, `note_text`, `notes`, `Notes`, `nothing`) | `Column 'e_text' doesn't belong to any of the selected models` (rest of the name after `NOT`) | OK |
-| Equals a keyword (`order`, `limit`, `group`, `offset`, `select`, `from`, `where`, `and`, `or`, `not`, `in`, `is`, `like`, `as`, `between`, `on`, `all`, `by`, `set`, `values`, `case`, `end`, `asc`, `desc`) | `Syntax error, unexpected token ORDER, …` | OK |
-| Other keyword prefixes (`or_`, `and_`, `in_`, `is_`, `like_`, `between_`, `as_`, `null_`, `limit_`, `order_`, `select_`, `ordering`, `isActive`, `nullable`, …); `null`, `true`, `false` | OK | OK |
+| Starts with `not`, any case, with or without `_` (`not_flag`, `note_text`, `notes`, `Notes`, `nothing`) | Error: `Column 'e_text' doesn't belong to any of the selected models` (rest of the name after `NOT`); qualified `n.note_text` fails with `no such column: n.e_text` | OK (`n.[note_text]` too) |
+| Equals a keyword (`order`, `limit`, `group`, `offset`, `select`, `from`, `where`, `and`, `or`, `not`, `in`, `is`, `like`, `as`, `between`, `on`, `all`, `by`, `set`, `values`, `case`, `end`, `asc`, `desc`) | Error: `Syntax error, unexpected token ORDER, …` | OK |
+| `null` | **No error, wrong result.** PHQL emits the literal `NULL`: `null = :v:` returns no rows, `order => 'null DESC'` does not sort, `columns => 'null'` returns NULL | OK |
+| `true`, `false` | **Unsafe.** PHQL emits the literals `TRUE` / `FALSE`. The result is right only on SQLite, which resolves a bare `TRUE`/`FALSE` to a same-named column; any other engine compares with the boolean | OK |
+| Other keyword prefixes (`or_`, `and_`, `in_`, `is_`, `like_`, `between_`, `as_`, `null_`, `true_`, `false_`, `limit_`, `order_`, `select_`, `ordering`, `isActive`, `nullable`, …) | OK, same rows as bracketed | OK |
 
 The failure appears only at runtime, often on a rarely used path (module enable,
 a filter, a report), and the message points at a column that does not exist, so
@@ -642,8 +651,8 @@ $rows = Notes::find(['order' => '[notes] DESC']);
 **Fix:** Wrap column names in `[...]` in every `conditions`, `order`, `columns`
 string and in query-builder `where()` / `orderBy()` / `columns()`. Brackets always
 work, so apply them in generated code by default. For new tables, do not name
-columns with a `not` prefix or after a PHQL keyword (`comment`/`memo` instead of
-`note`/`notes`, `sort_order` instead of `order`); renaming an existing column needs
+columns with a `not` prefix or after a PHQL keyword or literal (`comment`/`memo`
+instead of `note`/`notes`, `sort_order` instead of `order`, no `null`/`true`/`false`); renaming an existing column needs
 a migration, so for released modules prefer adding brackets.
 
 ---
