@@ -408,10 +408,13 @@ For production modules:
 To install a built module on a running PBX for testing — "install ModuleXxx.zip",
 "enable/disable/uninstall the module", a dev or CI loop — use
 `scripts/install-module.sh` (upload via the Files API → `modules:installFromPackage`
-→ poll `getOperationStatus` → `:enable`, with `--cycle` also `:disable` and
-`:uninstall`). See [install-over-rest.md](reference/install-over-rest.md) for the
-curl sequence, the `fileId` charset rule, the 409 conflict and the endpoints that no
-longer work (`modules/core/*`, `getInstallationStatus`).
+→ poll `getOperationStatus` → `:enable`). It refuses to touch a module that is
+already installed unless `--upgrade` is given. `--cycle` adds `:disable` and
+`:uninstall` with `keepSettings=false`, which deletes the module's settings. It only
+runs when the module was absent before the run: use it on a disposable PBX. See
+[install-over-rest.md](reference/install-over-rest.md) for the curl sequence, the
+`fileId` charset rule, the 409 conflict and the endpoints that no longer work
+(`modules/core/*`, `getInstallationStatus`, `GET /modules`).
 
 ## Important Directories
 
