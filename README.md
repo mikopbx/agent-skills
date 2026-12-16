@@ -44,8 +44,8 @@ self-contained.
 | `asterisk-validator` | Validating generated Asterisk configuration files and Asterisk logs. |
 | `asterisk-tester` | Running dialplan and call-flow scenarios against a MikoPBX instance. |
 | `babel-compiler` | Transpiling ES6+ admin-interface JavaScript to the ES5 bundle MikoPBX ships. |
-| `translations` | Managing the multilingual UI message files with Russian as the source language; `scripts/check-catalogs.js` checks key parity and syntax before a commit. |
-| `mikopbx-quality-gate` | Reviewing an agent's diff before committing (checklist for LLM-generated code), commit hooks that enforce the review and the catalog check, and a read deny-list for generated files. |
+| `translations` | Managing the multilingual UI message files with Russian as the source language; `scripts/check-catalogs.js` checks key parity and syntax of the working tree or the Git index, without executing non-literal catalogs. |
+| `mikopbx-quality-gate` | Reviewing an agent's diff before committing (checklist for LLM-generated code), a native git pre-commit hook that checks the committed catalogs and PHP syntax, Claude Code hooks that also ask for the review, and a read deny-list for generated files. |
 | `mikopbx-api-test-loop` | Making REST API tests green in a Docker container with a bounded test-fix loop: logs, `php -l`, restart, stop rules. |
 | `mikopbx-playwright` | Checking the admin interface and module pages in headless Chromium through the Playwright test MCP server. |
 

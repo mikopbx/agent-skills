@@ -13,7 +13,7 @@ Files in `assets/` (relative to this skill):
 |------|---------|
 | `package.json`, `tsconfig.json` | isolated Playwright workspace (`@playwright/test` only) |
 | `playwright.config.ts` | headless Chromium, base URL from `MIKOPBX_BASE_URL`, self-signed TLS accepted |
-| `tests/seed.spec.ts` | seed test: opens the admin interface and logs in from the environment when needed |
+| `tests/seed.spec.ts` | seed test: opens a protected admin page, logs in from the environment when the login form appears, and fails unless the admin layout is shown |
 | `mcp.example.json` | MCP server entry for Claude Code (`.mcp.json`) |
 
 ## Setup (once per checkout)
@@ -56,6 +56,12 @@ MikoPBX skips authentication only for requests whose source address is `127.0.0.
 browser runs **inside** the container or on a PBX host. Through a Docker port mapping
 (`-p 8443:443`) or from another machine the request arrives from the Docker gateway or the LAN, so
 the login form appears and the seed test logs in with `MIKOPBX_LOGIN` / `MIKOPBX_PASSWORD`.
+
+The seed test fails instead of handing the MCP a login page:
+- the login form appears and `MIKOPBX_LOGIN` / `MIKOPBX_PASSWORD` are not set;
+- the login does not lead to the admin layout (wrong password, blocked account) within 20 s.
+Success means `#top-menu-search` from the main admin layout is visible and the URL is no longer
+under `/admin-cabinet/session/`.
 
 Do not rely on the bypass when you test ACL, roles or anything that depends on the logged-in user:
 log in explicitly as that user.
