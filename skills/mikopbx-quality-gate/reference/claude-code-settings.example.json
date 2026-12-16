@@ -1,0 +1,42 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/skills/mikopbx-quality-gate/hooks/pre-commit-gate.js\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/skills/mikopbx-quality-gate/hooks/post-commit-cleanup.js\""
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Read(/vendor/**)",
+      "Read(/**/node_modules/**)",
+      "Read(/build/**)",
+      "Read(/sites/admin-cabinet/assets/js/pbx/**)",
+      "Read(/sites/admin-cabinet/assets/js/vendor/**)",
+      "Read(/**/*.min.js)",
+      "Read(/**/*.min.css)",
+      "Read(/resources/db/**)",
+      "Read(/resources/sounds-base/**)",
+      "Read(/resources/rootfs/**)",
+      "Read(/tests/AdminCabinet/reports/**)",
+      "Read(/.hypothesis/**)"
+    ]
+  }
+}

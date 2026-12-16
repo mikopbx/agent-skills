@@ -307,6 +307,14 @@ When processing large files, keep a detailed task list:
 - Re-run the merge command
 - Validate that placeholders match
 
+**Context Overflow (the agent loses track or truncates output):**
+- Reduce the batch size to 50 keys
+- Re-split the file
+- Continue from the last batch that validated successfully
+
+**Delegating to a sub-agent:** give it one file and one language at a time, have it run
+`analyze` first and follow this workflow; never let it process several batches in parallel.
+
 ### Helper Script Reference
 
 **Commands:**
@@ -560,6 +568,39 @@ grep -r "ak_ApiKey" src/Common/Messages/
 php -l src/Common/Messages/ru/ApiKeys.php
 ```
 
+## Automated Catalog Check (pre-commit)
+
+`scripts/check-catalogs.js` (Node + PHP) validates every catalog against the Russian source.
+Keys are read by PHP itself, so there is no hand-written parser to drift from the real syntax:
+
+```bash
+php -r 'echo json_encode(array_keys(require $argv[1]));' src/Common/Messages/ru/ApiKeys.php
+```
+
+```bash
+# whole Core or module checkout (layout is auto-detected)
+node scripts/check-catalogs.js --root /path/to/checkout
+
+# only catalogs staged for commit - use this in a git pre-commit hook or agent hook
+node scripts/check-catalogs.js --root /path/to/checkout --staged
+
+# module catalogs: report missing/extra keys as errors instead of warnings
+node scripts/check-catalogs.js --root /path/to/module --strict
+```
+
+| Layout | Path | Key parity |
+|--------|------|------------|
+| Core | `src/Common/Messages/<lang>/<File>.php` | error |
+| Module | `Messages/<lang>.php` | warning (error with `--strict`) |
+
+It reports: catalogs that fail to load (PHP parse errors, usually an unescaped `'`), catalogs
+that do not return an array, missing language files, and missing/extra keys compared to `ru`.
+Exit code `1` means errors were found. `require` executes the catalog, so run the check on your
+own working tree, not on unreviewed third-party code.
+
+To block commits automatically, wire it into the `mikopbx-quality-gate` skill's hooks (they call
+this script when it is installed next to them) or into a plain git `pre-commit` hook.
+
 ## Error Prevention
 
 ### Common Mistakes to Avoid
@@ -596,6 +637,7 @@ Before finishing translation work:
 - [ ] Technical terms unchanged across languages
 - [ ] Quotes properly escaped
 - [ ] No PHP syntax errors (run `php -l`)
+- [ ] `node scripts/check-catalogs.js --staged` passes
 - [ ] Files have proper headers
 - [ ] External module catalogs are standalone literal arrays
 - [ ] Keys follow naming conventions
@@ -682,6 +724,10 @@ When processing a file, report progress like this:
 ```
 
 ## Additional Resources
+
+**Scripts:**
+- `scripts/check-catalogs.js` - key parity and syntax check for Core and module catalogs
+- `helpers/translation-batch-manager.php` - split/merge/validate large files
 
 **Detailed References:**
 - [Language Codes](reference/language-codes.md) - All 26 supported languages
