@@ -571,17 +571,23 @@ php -l src/Common/Messages/ru/ApiKeys.php
 ## Automated Catalog Check (pre-commit)
 
 `scripts/check-catalogs.js` (Node + PHP) validates every catalog against the Russian source.
-Keys are read by PHP itself, so there is no hand-written parser to drift from the real syntax:
+`scripts/catalog-keys.php` reads the keys with the semantics of
 
 ```bash
 php -r 'echo json_encode(array_keys(require $argv[1]));' src/Common/Messages/ru/ApiKeys.php
 ```
 
+so there is no hand-written parser to drift from the real syntax - but only after the PHP
+tokenizer (which executes nothing) has proved the file is a standalone literal array. Anything
+else (variables, calls, includes, concatenation, interpolated strings, heredoc) is reported as an
+error and the file is never run. All Core and module catalogs are literal arrays already.
+
 ```bash
-# whole Core or module checkout (layout is auto-detected)
+# whole Core or module checkout, working tree (layout is auto-detected)
 node scripts/check-catalogs.js --root /path/to/checkout
 
-# only catalogs staged for commit - use this in a git pre-commit hook or agent hook
+# what will be committed: reads the Git index (honours GIT_INDEX_FILE, so it is exact inside a
+# native pre-commit hook, also for `git commit -a` and pathspec commits); includes deletions
 node scripts/check-catalogs.js --root /path/to/checkout --staged
 
 # module catalogs: report missing/extra keys as errors instead of warnings
@@ -593,13 +599,14 @@ node scripts/check-catalogs.js --root /path/to/module --strict
 | Core | `src/Common/Messages/<lang>/<File>.php` | error |
 | Module | `Messages/<lang>.php` | warning (error with `--strict`) |
 
-It reports: catalogs that fail to load (PHP parse errors, usually an unescaped `'`), catalogs
-that do not return an array, missing language files, and missing/extra keys compared to `ru`.
-Exit code `1` means errors were found. `require` executes the catalog, so run the check on your
-own working tree, not on unreviewed third-party code.
+It reports: catalogs that are not literal arrays or fail to load (usually an unescaped `'`),
+catalogs that do not return an array, missing language files, a deleted `ru` catalog that other
+languages still have, and missing/extra keys compared to `ru`. Exit code `1` means errors, `3`
+means the check could not run (no `php`, broken checker) - treat `3` as a failure in hooks.
 
-To block commits automatically, wire it into the `mikopbx-quality-gate` skill's hooks (they call
-this script when it is installed next to them) or into a plain git `pre-commit` hook.
+To block commits automatically, install the `mikopbx-quality-gate` skill's native git hook
+(`scripts/install-git-hook.sh`) - it calls this script with `--staged` - and, in Claude Code, its
+`PreToolUse` hook.
 
 ## Error Prevention
 
@@ -726,7 +733,8 @@ When processing a file, report progress like this:
 ## Additional Resources
 
 **Scripts:**
-- `scripts/check-catalogs.js` - key parity and syntax check for Core and module catalogs
+- `scripts/check-catalogs.js` - key parity and syntax check for Core and module catalogs (working tree or Git index)
+- `scripts/catalog-keys.php` - reads catalog keys without executing non-literal files
 - `helpers/translation-batch-manager.php` - split/merge/validate large files
 
 **Detailed References:**
