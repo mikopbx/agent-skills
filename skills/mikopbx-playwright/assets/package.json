@@ -1,0 +1,8 @@
+{
+  "name": "mikopbx-agent-playwright",
+  "private": true,
+  "description": "Isolated Playwright workspace for the agent's playwright-test MCP server. Not part of the product.",
+  "devDependencies": {
+    "@playwright/test": "^1.58.2"
+  }
+}

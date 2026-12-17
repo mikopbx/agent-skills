@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "playwright-test": {
+      "command": "./.agent-playwright/node_modules/.bin/playwright",
+      "args": ["run-test-mcp-server", "-c", "./.agent-playwright", "--headless"]
+    }
+  }
+}

@@ -307,6 +307,14 @@ When processing large files, keep a detailed task list:
 - Re-run the merge command
 - Validate that placeholders match
 
+**Context Overflow (the agent loses track or truncates output):**
+- Reduce the batch size to 50 keys
+- Re-split the file
+- Continue from the last batch that validated successfully
+
+**Delegating to a sub-agent:** give it one file and one language at a time, have it run
+`analyze` first and follow this workflow; never let it process several batches in parallel.
+
 ### Helper Script Reference
 
 **Commands:**
@@ -560,6 +568,54 @@ grep -r "ak_ApiKey" src/Common/Messages/
 php -l src/Common/Messages/ru/ApiKeys.php
 ```
 
+## Automated Catalog Check (pre-commit)
+
+`scripts/check-catalogs.js` (Node + PHP) validates every catalog against the Russian source.
+`scripts/catalog-keys.php` reads the keys with the semantics of
+
+```bash
+php -r 'echo json_encode(array_keys(require $argv[1]));' src/Common/Messages/ru/ApiKeys.php
+```
+
+so there is no hand-written parser to drift from the real syntax - but only after the PHP
+tokenizer (which executes nothing) has proved the file is a standalone literal array. Anything
+else (variables, calls, includes, concatenation, interpolated strings, heredoc) is reported as an
+error and the file is never run. The validated bytes are then evaluated from memory - the file
+is not opened a second time - so what runs is exactly what was checked. All Core and module
+catalogs are literal arrays already.
+
+```bash
+# whole Core or module checkout, working tree (layout is auto-detected)
+node scripts/check-catalogs.js --root /path/to/checkout
+
+# what will be committed: reads the Git index (honours GIT_INDEX_FILE, so it is exact inside a
+# native pre-commit hook, also for `git commit -a` and pathspec commits); includes deletions
+node scripts/check-catalogs.js --root /path/to/checkout --staged
+
+# deleting a whole locale on purpose (otherwise "locale removed" is an error in --staged mode)
+CATALOG_ALLOW_REMOVE_LOCALES=de node scripts/check-catalogs.js --root /path/to/checkout --staged
+
+# module catalogs: report missing/extra keys as errors instead of warnings
+node scripts/check-catalogs.js --root /path/to/module --strict
+```
+
+| Layout | Path | Key parity |
+|--------|------|------------|
+| Core | `src/Common/Messages/<lang>/<File>.php` | error |
+| Module | `Messages/<lang>.php` | warning (error with `--strict`) |
+
+It reports: catalogs that are not literal arrays or fail to load (usually an unescaped `'`),
+catalogs that do not return an array, missing language files, a deleted `ru` catalog that other
+languages still have, and missing/extra keys compared to `ru`. In `--staged` mode it also
+compares the locale set with `HEAD`: a locale whose catalogs are all deleted is an error unless
+listed in `CATALOG_ALLOW_REMOVE_LOCALES` / `--allow-remove-locale` (Core and module layouts,
+with or without `--strict`). Worktree mode has no previous state and cannot see removed locales. Exit code `1` means errors, `3`
+means the check could not run (no `php`, broken checker) - treat `3` as a failure in hooks.
+
+To block commits automatically, install the `mikopbx-quality-gate` skill's native git hook
+(`scripts/install-git-hook.sh`) - it calls this script with `--staged` - and, in Claude Code, its
+`PreToolUse` hook.
+
 ## Error Prevention
 
 ### Common Mistakes to Avoid
@@ -596,6 +652,7 @@ Before finishing translation work:
 - [ ] Technical terms unchanged across languages
 - [ ] Quotes properly escaped
 - [ ] No PHP syntax errors (run `php -l`)
+- [ ] `node scripts/check-catalogs.js --staged` passes
 - [ ] Files have proper headers
 - [ ] External module catalogs are standalone literal arrays
 - [ ] Keys follow naming conventions
@@ -682,6 +739,11 @@ When processing a file, report progress like this:
 ```
 
 ## Additional Resources
+
+**Scripts:**
+- `scripts/check-catalogs.js` - key parity and syntax check for Core and module catalogs (working tree or Git index)
+- `scripts/catalog-keys.php` - reads catalog keys without executing non-literal files
+- `helpers/translation-batch-manager.php` - split/merge/validate large files
 
 **Detailed References:**
 - [Language Codes](reference/language-codes.md) - All 26 supported languages
