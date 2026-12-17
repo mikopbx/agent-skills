@@ -25,6 +25,11 @@
  *                Honours GIT_INDEX_FILE, so it is correct inside a native pre-commit hook,
  *                including `git commit -a` and pathspec commits.
  *     --strict   treat key parity problems in module catalogs as errors
+ *     --allow-remove-locale en,de
+ *                in --staged mode a locale whose catalogs are all deleted (compared with HEAD)
+ *                is an error; list the locales you remove on purpose here, or in the
+ *                CATALOG_ALLOW_REMOVE_LOCALES environment variable (works through Git hooks:
+ *                CATALOG_ALLOW_REMOVE_LOCALES=en git commit ...)
  *     --files    check only the catalog groups of these worktree paths
  *
  * Exit codes: 0 = clean (warnings allowed), 1 = errors found, 3 = usage/environment error.
@@ -48,15 +53,19 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-    const opts = { root: process.cwd(), staged: false, strict: false, files: null };
+    const opts = {
+        root: process.cwd(), staged: false, strict: false, files: null,
+        allowRemove: new Set((process.env.CATALOG_ALLOW_REMOVE_LOCALES || '').split(',').map(x => x.trim()).filter(Boolean)),
+    };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--root') opts.root = path.resolve(argv[++i] || '.');
         else if (a === '--staged') opts.staged = true;
         else if (a === '--strict') opts.strict = true;
         else if (a === '--files') opts.files = (argv[++i] || '').split(',').filter(Boolean);
+        else if (a === '--allow-remove-locale') (argv[++i] || '').split(',').filter(Boolean).forEach(l => opts.allowRemove.add(l.trim()));
         else if (a === '-h' || a === '--help') {
-            console.log('Usage: node check-catalogs.js [--root DIR] [--staged] [--strict] [--files a.php,b.php]');
+            console.log('Usage: node check-catalogs.js [--root DIR] [--staged] [--strict] [--files a.php,b.php] [--allow-remove-locale en,de]');
             process.exit(0);
         } else fail(`Unknown argument: ${a}`);
     }
@@ -91,7 +100,39 @@ function indexSnapshot(root) {
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, git(root, ['show', `:${f}`]));
     }
-    return { dir, touched };
+    return { dir, touched, previous: headLanguages(root) };
+}
+
+/** Locales present in HEAD, per layout: { core: Set, module: Set } (empty before the first commit). */
+function headLanguages(root) {
+    const result = { core: new Set(), module: new Set() };
+    let names = [];
+    try {
+        names = git(root, ['ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', CORE_REL, MODULE_REL], { stdio: ['ignore', 'pipe', 'ignore'] })
+            .toString('utf-8').split('\0').filter(f => f.endsWith('.php'));
+    } catch (e) {
+        return result; // no HEAD yet
+    }
+    for (const f of names) {
+        if (f.startsWith(CORE_REL)) {
+            const lang = f.slice(CORE_REL.length).split('/')[0];
+            if (lang && f.slice(CORE_REL.length).includes('/')) result.core.add(lang);
+        } else if (f.startsWith(MODULE_REL) && !f.slice(MODULE_REL.length).includes('/')) {
+            result.module.add(path.basename(f, '.php'));
+        }
+    }
+    return result;
+}
+
+/** Errors for locales that existed in HEAD and have no catalog left in the index. */
+function removedLocales(previous, current, opts) {
+    const errors = [];
+    for (const lang of [...previous].sort()) {
+        if (current.has(lang) || opts.allowRemove.has(lang)) continue;
+        errors.push(`[${lang}] locale removed: all its catalogs are deleted in the index. ` +
+            `If this is intentional, commit with CATALOG_ALLOW_REMOVE_LOCALES=${lang} (or --allow-remove-locale ${lang}).`);
+    }
+    return errors;
 }
 
 function detectLayout(root) {
@@ -140,18 +181,24 @@ function preview(list) {
     return list.length > 5 ? `${head}, ... and ${list.length - 5} more` : head;
 }
 
-function check(root, opts, touched) {
+function check(root, opts, touched, previous) {
     const errors = [];
     const warnings = [];
     const layout = detectLayout(root);
     if (!layout) {
+        if (previous) {
+            errors.push(...removedLocales(previous.core, new Set(), opts), ...removedLocales(previous.module, new Set(), opts));
+            if (errors.length) return { errors, warnings, summary: '' };
+        }
         if (touched && touched.length) {
             // Every catalog was deleted from the index - nothing left to compare.
             return { errors, warnings, summary: 'all catalogs removed' };
         }
         return { errors, warnings, summary: 'no translation catalogs found' };
     }
-    const languages = listLanguages(layout).filter(l => l !== SOURCE_LANG).sort();
+    const allLanguages = listLanguages(layout);
+    if (previous) errors.push(...removedLocales(previous[layout.kind], new Set(allLanguages), opts));
+    const languages = allLanguages.filter(l => l !== SOURCE_LANG).sort();
     const sourceExists = layout.kind === 'core'
         ? fs.existsSync(path.join(layout.dir, SOURCE_LANG))
         : fs.existsSync(path.join(layout.dir, `${SOURCE_LANG}.php`));
@@ -163,6 +210,7 @@ function check(root, opts, touched) {
     if (touched) {
         const relevant = touched.filter(f => f.replace(/\\/g, '/').startsWith(layout.rel) && f.endsWith('.php'));
         if (relevant.length === 0) return { errors, warnings, summary: 'no catalogs touched' };
+        // a deleted locale directory has no files left to compare - its removal is reported above
         groups = layout.kind === 'core' ? [...new Set(relevant.map(f => path.basename(f)))] : ['*'];
     } else if (layout.kind === 'core') {
         groups = sourceExists ? fs.readdirSync(path.join(layout.dir, SOURCE_LANG)).filter(f => f.endsWith('.php')) : [];
@@ -228,15 +276,17 @@ function main() {
     let root = opts.root;
     let touched = opts.files;
     let snapshot = null;
+    let previous = null;
     if (opts.staged) {
         snapshot = indexSnapshot(opts.root);
         if (!snapshot) return 0; // no catalog changes staged
         root = snapshot.dir;
         touched = snapshot.touched;
+        previous = snapshot.previous;
     }
     let result;
     try {
-        result = check(root, opts, touched);
+        result = check(root, opts, touched, previous);
     } finally {
         if (snapshot) fs.rmSync(snapshot.dir, { recursive: true, force: true });
     }

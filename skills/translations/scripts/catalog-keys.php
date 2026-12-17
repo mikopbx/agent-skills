@@ -10,11 +10,13 @@
  * comments, `return [` or `return array(`, single-quoted / non-interpolated string keys and
  * values, `=>`, `,`, and the closing bracket with `;`. Anything else - variables, function
  * calls, includes, concatenation, interpolation, heredoc, constants - is rejected and the
- * file is never executed. Only files that pass are read with the documented one-liner:
+ * file is never executed. For files that pass, the keys are taken with the semantics of
  *
  *     php -r 'echo json_encode(array_keys(require $argv[1]));' <file>
  *
- * which, for such a file, cannot run any code besides building the array.
+ * but the file is NOT opened a second time: the exact bytes that were validated are evaluated
+ * from memory (`eval('?>' . $code)`), so a file replaced between validation and loading cannot
+ * slip through. Such a literal array cannot run any code besides building the array.
  */
 
 declare(strict_types=1);
@@ -84,7 +86,8 @@ foreach (array_slice($argv, 1) as $file) {
         continue;
     }
     try {
-        $data = (static fn(string $f) => require $f)($file);
+        // Evaluate the validated bytes themselves - never re-read $file.
+        $data = (static fn(string $validated) => eval('?>' . $validated))($code);
     } catch (\Throwable $e) {
         $result[$file] = ['error' => sprintf('%s: %s on line %d', get_class($e), $e->getMessage(), $e->getLine())];
         continue;

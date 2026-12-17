@@ -580,7 +580,9 @@ php -r 'echo json_encode(array_keys(require $argv[1]));' src/Common/Messages/ru/
 so there is no hand-written parser to drift from the real syntax - but only after the PHP
 tokenizer (which executes nothing) has proved the file is a standalone literal array. Anything
 else (variables, calls, includes, concatenation, interpolated strings, heredoc) is reported as an
-error and the file is never run. All Core and module catalogs are literal arrays already.
+error and the file is never run. The validated bytes are then evaluated from memory - the file
+is not opened a second time - so what runs is exactly what was checked. All Core and module
+catalogs are literal arrays already.
 
 ```bash
 # whole Core or module checkout, working tree (layout is auto-detected)
@@ -589,6 +591,9 @@ node scripts/check-catalogs.js --root /path/to/checkout
 # what will be committed: reads the Git index (honours GIT_INDEX_FILE, so it is exact inside a
 # native pre-commit hook, also for `git commit -a` and pathspec commits); includes deletions
 node scripts/check-catalogs.js --root /path/to/checkout --staged
+
+# deleting a whole locale on purpose (otherwise "locale removed" is an error in --staged mode)
+CATALOG_ALLOW_REMOVE_LOCALES=de node scripts/check-catalogs.js --root /path/to/checkout --staged
 
 # module catalogs: report missing/extra keys as errors instead of warnings
 node scripts/check-catalogs.js --root /path/to/module --strict
@@ -601,7 +606,10 @@ node scripts/check-catalogs.js --root /path/to/module --strict
 
 It reports: catalogs that are not literal arrays or fail to load (usually an unescaped `'`),
 catalogs that do not return an array, missing language files, a deleted `ru` catalog that other
-languages still have, and missing/extra keys compared to `ru`. Exit code `1` means errors, `3`
+languages still have, and missing/extra keys compared to `ru`. In `--staged` mode it also
+compares the locale set with `HEAD`: a locale whose catalogs are all deleted is an error unless
+listed in `CATALOG_ALLOW_REMOVE_LOCALES` / `--allow-remove-locale` (Core and module layouts,
+with or without `--strict`). Worktree mode has no previous state and cannot see removed locales. Exit code `1` means errors, `3`
 means the check could not run (no `php`, broken checker) - treat `3` as a failure in hooks.
 
 To block commits automatically, install the `mikopbx-quality-gate` skill's native git hook
