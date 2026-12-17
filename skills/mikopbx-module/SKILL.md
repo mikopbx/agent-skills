@@ -403,6 +403,20 @@ For production modules:
 5. Verify develop creates a prerelease and master performs production
    publication before pushing either branch.
 
+## Installing on a PBX (REST API v3)
+
+To install a built module on a running PBX for testing — "install ModuleXxx.zip",
+"enable/disable/uninstall the module", a dev or CI loop — use
+`scripts/install-module.sh` (upload via the Files API → `modules:installFromPackage`
+→ poll `getOperationStatus` → `:enable`). It refuses to touch a module that is
+already installed unless `--upgrade` is given. `--cycle` adds `:disable` and
+`:uninstall` with `keepSettings=true` (settings are never deleted). It only runs
+when the module was absent and no operation was in progress: use it on a
+disposable PBX. See
+[install-over-rest.md](reference/install-over-rest.md) for the curl sequence, the
+`fileId` charset rule, the 409 conflict and the endpoints that no longer work
+(`modules/core/*`, `getInstallationStatus`, `GET /modules`).
+
 ## Important Directories
 
 Relative to the MikoPBX Core checkout root:
@@ -424,3 +438,4 @@ This skill activates when the user says:
 - "Optimize the module ..."
 - "How do I make a module ..."
 - "Improve the module ..."
+- "Install / enable / uninstall the module on the PBX ..."
