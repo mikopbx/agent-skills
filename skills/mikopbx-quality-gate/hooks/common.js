@@ -65,7 +65,7 @@ const COMMIT_VALUE_OPTS = new Set(['-m', '-F', '-C', '-c', '-t', '--message', '-
  * Analyses a Bash command for `git commit`.
  * Returns null when there is no commit, otherwise
  *   { unsupported: '<reason>' }  - a form the hook cannot analyse safely, or
- *   { dir, implicitPaths, noVerify } - dir = directory git runs in,
+ *   { dir, implicitPaths, noVerify, env } - dir = directory git runs in, env = VAR=value prefixes,
  *     implicitPaths = the commit takes files beyond the current index (-a, -i, -o, pathspec, -p),
  *     noVerify = native hooks are skipped (-n / --no-verify).
  */
@@ -84,7 +84,12 @@ function analyseCommit(command, cwd) {
     let changedDirBefore = false;
     for (const seg of segments) {
         let words = seg.slice();
-        while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift(); // VAR=value prefix
+        const env = {};
+        while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) { // VAR=value prefix
+            const w = words.shift();
+            const eq = w.indexOf('=');
+            env[w.slice(0, eq)] = w.slice(eq + 1);
+        }
         if (!words.length) continue;
         if (['cd', 'pushd', 'popd'].includes(words[0])) { changedDirBefore = true; continue; }
         if (words[0] !== 'git') continue;
@@ -139,7 +144,7 @@ function analyseCommit(command, cwd) {
             }
             implicitPaths = true; // pathspec
         }
-        commits.push({ dir, implicitPaths, noVerify });
+        commits.push({ dir, implicitPaths, noVerify, env });
     }
 
     if (commits.length === 0) {

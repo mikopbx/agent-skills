@@ -4,7 +4,9 @@
 # including the temporary index of `git commit -a` and pathspec commits):
 #   - `php -l` on staged PHP files (lint only, nothing is executed);
 #   - translation catalogs via translations/scripts/check-catalogs.js --staged
-#     (catalogs that are not literal arrays are rejected, never executed).
+#     (catalogs that are not literal arrays are rejected, never executed; deleting a whole
+#     locale needs CATALOG_ALLOW_REMOVE_LOCALES=<lang>).
+# One-commit override for the catalog check: <git dir>/quality-gate/.translations-pass.
 # Fails closed: a missing php/node/checker blocks the commit when it would be needed.
 #
 # Install: see "Any agent" in the mikopbx-quality-gate SKILL.md (scripts/install-git-hook.sh).
@@ -42,6 +44,15 @@ while IFS= read -r -d '' file; do
 done < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.php')
 
 # 2. Translation catalogs (also runs for deletions)
+# One-commit override shared with the Claude Code hook. The native hook consumes it: it is
+# deleted here, so it applies to exactly one commit attempt.
+OVERRIDE="$(cd "$REPO_ROOT" && git rev-parse --git-path quality-gate)/.translations-pass"
+case "$OVERRIDE" in /*) ;; *) OVERRIDE="$REPO_ROOT/$OVERRIDE" ;; esac
+if [ -n "$staged_catalogs" ] && [ -f "$OVERRIDE" ]; then
+    err "catalog check skipped once: $OVERRIDE (removed)"
+    rm -f "$OVERRIDE"
+    staged_catalogs=""
+fi
 if [ -n "$staged_catalogs" ]; then
     if [ ! -f "$CATALOG_CHECK" ]; then
         err "translation catalogs are staged but $CATALOG_CHECK is missing (install the translations skill or set QUALITY_GATE_CATALOG_CHECK)."

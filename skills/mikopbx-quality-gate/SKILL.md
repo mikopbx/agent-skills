@@ -119,7 +119,7 @@ project's existing choices; flag inconsistencies, do not impose outside "best pr
 
 | Check | Guarantee | Where it runs |
 |-------|-----------|---------------|
-| Translation catalogs | Deterministic. Checks the Git index - exactly what is committed - including deletions. Fails closed: if the checker, `node` or `php` is missing or crashes while catalogs are being committed, the commit is blocked. | Claude Code hook for plain `git commit`; native git hook for every commit |
+| Translation catalogs | Deterministic. Checks the Git index - exactly what is committed. Deleted catalogs count: a deleted `ru` catalog other languages still have, a deleted file of one language (Core), and a locale whose catalogs are all deleted compared with `HEAD` are errors; removing a locale on purpose needs `CATALOG_ALLOW_REMOVE_LOCALES=<lang> git commit ...`. Fails closed: if the checker, `node` or `php` is missing or crashes while catalogs are being committed, the commit is blocked. | Claude Code hook for plain `git commit`; native git hook for every commit |
 | `php -l` on staged PHP | Deterministic, index content, lint only (nothing is executed). | native git hook |
 | Review | **Not enforced.** The agent creates the review flag itself; the hook only makes skipping the review a deliberate act. | Claude Code hook |
 
@@ -129,8 +129,11 @@ Loading a PHP catalog with `require` executes it. The catalog checker therefore 
 file unless the PHP tokenizer (which runs nothing) has proved it is a standalone literal array:
 only `<?php`, `declare(strict_types=1);`, comments, `return [...]`/`return array(...)`, literal
 strings and numbers, `=>` and `,`. Variables, calls, includes, concatenation, interpolated
-strings and heredocs are rejected with an error, without running the file. Core and module
-catalogs are literal arrays already (all 416 Core catalogs pass), so this costs nothing.
+strings and heredocs are rejected with an error, without running the file. The file is read
+once: the validated bytes themselves are evaluated from memory, never re-opened from disk, so a
+file replaced between validation and loading cannot slip through. In `--staged` mode those bytes
+come from a private export of the Git index. Core and module catalogs are literal arrays already
+(all 416 Core catalogs pass), so this costs nothing.
 
 What still runs: the skill's own scripts, Git, `php -l` (lint), and the repository's other Git
 hooks. Install the hooks in checkouts you work on yourself. When you review someone else's
@@ -169,7 +172,10 @@ Command forms:
 
 If a catalog problem is intentional (for example a module that deliberately ships a partial
 translation), create `.translations-pass` in the flag directory to skip the catalog check for one
-commit.
+commit. Both hooks honour it: the Claude Code hook skips its check, and the native hook skips its
+check and deletes the flag (so it covers exactly one commit attempt; if that commit then fails
+for another reason, create the flag again). The Claude Code cleanup hook also removes it after a
+successful commit.
 
 Environment variables:
 - `QUALITY_GATE_CATALOG_CHECK` - path to `check-catalogs.js` if `translations` is not installed

@@ -97,7 +97,10 @@ To skip the catalog check for this one commit, create ${overrideFlag}.`);
 was not found next to this skill. Install the "translations" skill or set QUALITY_GATE_CATALOG_CHECK.
 To skip the catalog check for this one commit, create ${overrideFlag}.`);
         }
+        const env = { ...process.env };
+        if (commit.env.CATALOG_ALLOW_REMOVE_LOCALES !== undefined) env.CATALOG_ALLOW_REMOVE_LOCALES = commit.env.CATALOG_ALLOW_REMOVE_LOCALES;
         const res = spawnSync(process.execPath, [checker, '--root', repo.root, '--staged'], {
+            env,
             encoding: 'utf-8',
             timeout: 120000,
         });
@@ -112,6 +115,8 @@ How to fix:
 - "must be standalone literal arrays": catalogs may contain only literal strings - no
   variables, calls, includes or concatenation. The checker refuses to execute such files.
 - Extra keys: remove them, or add the key to the Russian catalog first if it is legitimate.
+- "locale removed": deleting every catalog of a language must be explicit:
+  \`CATALOG_ALLOW_REMOVE_LOCALES=<lang> git commit ...\`.
 
 If the mismatch is intentional, create ${overrideFlag} and retry the commit.`);
         }
