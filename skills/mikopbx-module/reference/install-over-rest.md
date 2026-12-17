@@ -13,29 +13,34 @@ cd ModuleBlackList && zip -r ../ModuleBlackList.zip . -x '.*' && cd ..
 export PBX_URL=https://pbx.example.com PBX_LOGIN=admin PBX_PASSWORD=...   # or PBX_API_KEY=...
 scripts/install-module.sh ModuleBlackList.zip            # install + enable; refuses if installed
 scripts/install-module.sh ModuleBlackList.zip --upgrade  # install over an installed module
-scripts/install-module.sh ModuleBlackList.zip --cycle    # + disable + uninstall (destructive)
+scripts/install-module.sh ModuleBlackList.zip --cycle    # + disable + uninstall (smoke test)
 ```
 
 - The script reads the module id from `module.json` in the zip and checks whether
   that module is already installed before it changes anything.
-- **`--cycle` is destructive.** It ends with `uninstall` and `keepSettings=false`,
-  which deletes the module and its tables. It refuses to start if the module is
-  already installed, so it only removes what the same run installed. Run it on a
-  disposable PBX or with a module id nobody else uses there.
+- **`--cycle` uninstalls what it installed, but never deletes settings.** It refuses
+  to start if the module is installed or any module operation is in progress, and
+  it uninstalls with `keepSettings=true`. Settings kept by an earlier uninstall
+  (`Backup/<id>/db`) are restored by the install and saved back by the uninstall; a
+  fresh run leaves a new `Backup/<id>/db`. It does not lock the PBX (someone could
+  install the same id between the check and the install), so run it on a disposable
+  PBX or with a module id nobody else uses there.
 - `PBX_INSECURE=1` adds `curl -k` (self-signed certificate). `PBX_MODULES_DIR`
-  overrides the modules directory for the installed check (default
-  `/storage/usbdisk1/mikopbx/custom_modules`). If that directory is not found the
-  script stops instead of guessing.
-- Every request has `--connect-timeout 10 --max-time 60` (upload: 600 s). Polling
-  is bounded: merge 60 s, each operation 300 s. Any rejected POST, failed status
-  request or non-`completed` terminal state stops the script with exit 1 and the
-  PBX's message.
+  overrides the modules directory (default `/storage/usbdisk1/mikopbx/custom_modules`).
+  The script first requires positive proof that this directory exists; any
+  unexpected answer (`No access to the file`, auth errors) stops it.
+- Every request has `--connect-timeout 10 --max-time 60` (upload: 600 s). The merge
+  (60 s) and each operation (300 s) have wall-clock deadlines, and each poll is capped
+  at the remaining budget (`PBX_MERGE_TIMEOUT`, `PBX_OP_TIMEOUT`). Any rejected POST,
+  failed status request or non-`completed` terminal state stops the script with
+  exit 1 and the PBX's message.
 - Never hard-code the password or key; take them from the environment.
 
 ## The sequence (one shell session)
 
 Each step takes its input from the previous answer. Start the next module command
-only after the previous operation reached `terminal: true` with `state: completed`.
+only after the previous operation reached `terminal: true` with `state: completed`;
+the chain below does that and stops at the first failure.
 
 ```bash
 API=$PBX_URL/pbxcore/api/v3
@@ -54,28 +59,41 @@ UPLOAD=$(curl -s -H "$AUTH" -X POST "$API/files:upload" \
 FILE_PATH=$(jq -r .data.filename <<<"$UPLOAD")     # never build this path yourself
 #   optional: GET $API/files:uploadStatus?resumableIdentifier=$FILE_ID -> UPLOAD_COMPLETE
 
-# 3. Helpers: start a command (sets OP), wait for it (fails unless completed)
+# 3. Helpers and the whole sequence as one && chain: the first rejected
+#    command or failed operation stops everything after it.
+# start <url> [curl args]: POST a module command; set OP, fail if rejected
 start() {
-  local r; r=$(curl -s -H "$AUTH" -X POST "$@")
+  local r; r=$(curl -s --max-time 60 -H "$AUTH" -X POST "$@") || return 1
   OP=$(jq -r '.data.operationId? // empty' <<<"$r")
-  [ -n "$OP" ] || { echo "rejected: $(jq -c .messages <<<"$r")"; return 1; }
+  [ -n "$OP" ] || { echo "rejected: $(jq -c .messages <<<"$r")" >&2; return 1; }
 }
+# wait_op <id>: poll OP until terminal within 300 s; fail unless completed
 wait_op() {
-  local st
-  while :; do
-    st=$(curl -s -H "$AUTH" "$API/modules/$1:getOperationStatus?operationId=$OP")
-    [ "$(jq -r .data.terminal <<<"$st")" = true ] && break
+  local st end=$((SECONDS + 300))
+  while [ $SECONDS -lt $end ]; do
+    st=$(curl -s --max-time $((end - SECONDS)) -H "$AUTH" \
+      "$API/modules/$1:getOperationStatus?operationId=$OP") || return 1
+    [ "$(jq -r .result <<<"$st")" = true ] || { echo "status failed: $st" >&2; return 1; }
+    if [ "$(jq -r .data.terminal <<<"$st")" = true ]; then
+      jq -c .data <<<"$st"
+      [ "$(jq -r .data.state <<<"$st")" = completed ]; return
+    fi
     sleep 2
   done
-  jq -c .data <<<"$st"; [ "$(jq -r .data.state <<<"$st")" = completed ]
+  echo "operation $OP not finished in 300 s" >&2; return 1
 }
 
-# 4. Install (polled by fileId until the module id is known), then toggle / remove
-start "$API/modules:installFromPackage" --data-urlencode "filePath=$FILE_PATH" -d fileId=$FILE_ID \
-  && wait_op $FILE_ID
-start "$API/modules/ModuleBlackList:enable"  && wait_op ModuleBlackList
-start "$API/modules/ModuleBlackList:disable" && wait_op ModuleBlackList
-start "$API/modules/ModuleBlackList:uninstall" -d keepSettings=false && wait_op ModuleBlackList
+install_and_toggle() {
+  start "$API/modules:installFromPackage" \
+    --data-urlencode "filePath=$FILE_PATH" -d fileId=$FILE_ID &&
+  wait_op $FILE_ID &&
+  start "$API/modules/ModuleBlackList:enable"  && wait_op ModuleBlackList &&
+  start "$API/modules/ModuleBlackList:disable" && wait_op ModuleBlackList &&
+  # keepSettings=true keeps the module DB in Backup/ModuleBlackList for the next install;
+  # keepSettings=false deletes the module's settings.
+  start "$API/modules/ModuleBlackList:uninstall" -d keepSettings=true && wait_op ModuleBlackList
+}
+install_and_toggle || echo "stopped at the first failure, see the message above"
 ```
 
 ## Rules
@@ -97,9 +115,13 @@ start "$API/modules/ModuleBlackList:uninstall" -d keepSettings=false && wait_op 
 - **Checking whether a module is installed.** REST v3 in 2026.3.40 has no working list
   call. `GET $API/files/storage/usbdisk1/mikopbx/custom_modules/<id>/module.json` returns
   `result: true` when it is installed. A missing file answers `File not found`, or a
-  `No such file or directory` error right after an uninstall (PHP realpath cache).
+  `No such file or directory` error right after an uninstall (PHP realpath cache). An
+  existing directory answers an `Is a directory` error: use it to confirm the modules
+  directory and `Backup/<id>/db`. Treat any other answer as "unknown", never as absent.
 - **`uninstall` needs `keepSettings`** (`true`/`false`). Without it the worker fails
-  with `Undefined array key "keepSettings"`.
+  with `Undefined array key "keepSettings"`. `false` deletes the module DB **and** any
+  `Backup/<id>/db` kept earlier; `true` saves the DB to `Backup/<id>/db`, and every later
+  install of that id restores it (`PbxExtensionSetupBase::installFiles()`).
 - `asyncChannelId` is optional (the admin cabinet uses it for nchan progress).
 - `GET $API/modules:getOperations` lists active and recent operations.
 

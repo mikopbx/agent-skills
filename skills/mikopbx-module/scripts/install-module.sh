@@ -10,10 +10,17 @@
 #              installed on the PBX.
 #   --upgrade  allow installing over an installed module (upgrade). The
 #              module keeps its settings; an enabled module stays enabled.
-#   --cycle    smoke test: upload -> install -> enable -> disable -> uninstall
-#              with keepSettings=false, which DELETES the module's tables.
-#              Refuses unless the module is absent before the run. Use it on
-#              a disposable PBX or with a module id nobody else uses.
+#   --cycle    smoke test: upload -> install -> enable -> disable -> uninstall.
+#              Refuses if the module is installed or any module operation is
+#              running. Uninstalls with keepSettings=true, so it never deletes
+#              module settings: settings retained by an earlier uninstall are
+#              restored by the install and saved again by the uninstall, and a
+#              fresh run leaves Backup/<id>/db behind. It does not lock the PBX:
+#              use it on a disposable PBX or with a module id nobody else uses.
+#
+# Time limits are wall-clock deadlines: 60 s for the upload merge and 300 s
+# for each module operation (PBX_MERGE_TIMEOUT / PBX_OP_TIMEOUT override them);
+# every request is capped at the remaining budget.
 #
 # Authentication: PBX_LOGIN/PBX_PASSWORD (JWT via auth:login) or
 # PBX_API_KEY (an API key from the admin cabinet, sent as Bearer).
@@ -30,6 +37,7 @@ case "$MODE" in ''|--upgrade|--cycle) ;; *) usage ;; esac
 PBX_URL=${PBX_URL:?set PBX_URL, e.g. https://pbx.example.com}
 API="$PBX_URL/pbxcore/api/v3"
 MODULES_DIR=${PBX_MODULES_DIR:-/storage/usbdisk1/mikopbx/custom_modules}
+MERGE_TIMEOUT=${PBX_MERGE_TIMEOUT:-60} OP_TIMEOUT=${PBX_OP_TIMEOUT:-300}
 CURL=(curl -sS --connect-timeout 10 --max-time 60)
 AUTH=()
 [[ "${PBX_INSECURE:-}" == 1 ]] && CURL+=(-k)
@@ -39,11 +47,37 @@ die() { log "ERROR: $*"; exit 1; }
 
 # api <curl args...>: one request; prints the JSON body, dies on a transport
 # error, a timeout or a non-JSON answer. API-level errors are left to callers.
+# A later --max-time in the arguments overrides the default 60 s.
 api() {
   local body
   body=$("${CURL[@]}" ${AUTH[@]+"${AUTH[@]}"} "$@") || die "request failed or timed out: ${*: -1}"
   jq -e . >/dev/null 2>&1 <<<"$body" || die "non-JSON answer from ${*: -1}: ${body:0:200}"
   printf '%s' "$body"
+}
+
+# remaining <deadline>: seconds left until a $SECONDS deadline (dies at 0).
+remaining() {
+  local left=$(( $1 - SECONDS ))
+  (( left > 0 )) || return 1
+  (( left > 60 )) && left=60
+  echo "$left"
+}
+
+# probe <path>: classify a Files API GET of an absolute path on the PBX:
+# file | dir | missing. Anything else (no access, auth error, unknown
+# message) is an error: the caller must not treat it as absence.
+probe() {
+  local r msg
+  r=$(api -G "$API/files/${1#/}") || exit 1
+  [[ $(jq -r .result <<<"$r") == true ]] && { echo file; return; }
+  msg=$(jq -c .messages <<<"$r")
+  # An existing directory makes file_get_contents() fail with "Is a directory".
+  if grep -q 'Is a directory' <<<"$msg"; then echo dir
+  # "File not found", or "No such file or directory" while PHP's realpath
+  # cache still remembers a just-removed directory.
+  elif grep -qE 'File not found|No such file or directory' <<<"$msg"; then echo missing
+  else die "cannot check $1: ${msg:0:200}"
+  fi
 }
 
 # 0. The module id from the package itself.
@@ -69,32 +103,34 @@ log "auth ok"
 
 # 2. Is the module already installed? REST v3 in 2026.3.40 has no working
 #    "list installed modules" call (GET /modules answers Unknown action), so
-#    read <modules dir>/<id>/module.json through the Files API. Fail closed:
-#    if the modules directory itself cannot be confirmed, refuse to go on.
-installed_state() {
-  local r
-  # || exit: errexit does not apply inside $(...) in bash 3.2 (macOS).
-  r=$(api -G "$API/files/${MODULES_DIR#/}/$MODULE_ID/module.json") || exit 1
-  if [[ $(jq -r .result <<<"$r") == true ]]; then echo installed; return; fi
-  jq -e '.messages | tostring | test("authenticated|Access denied")' >/dev/null <<<"$r" \
-    && die "not authorized: $(jq -c .messages <<<"$r")"
-  # "File not found", or "No such file or directory" when PHP's realpath
-  # cache still remembers a just-removed module directory.
-  jq -e '.messages | tostring | test("File not found|No such file or directory")' >/dev/null <<<"$r" \
-    || die "cannot check $MODULES_DIR/$MODULE_ID: $(jq -c .messages <<<"$r" | head -c 200)"
-  # The file is missing. Make sure the directory exists, otherwise the path
-  # is wrong (set PBX_MODULES_DIR) and "missing" would mean nothing.
-  r=$(api -G "$API/files/${MODULES_DIR#/}") || exit 1
-  if jq -e '.messages | tostring | test("File not found|No such file or directory")' >/dev/null <<<"$r"; then
-    die "modules directory $MODULES_DIR not found on the PBX; set PBX_MODULES_DIR"
-  fi
-  echo absent
-}
-STATE=$(installed_state) || exit 1
+#    look at the module directory through the Files API. Fail closed: the
+#    modules directory must be positively confirmed, any unexpected answer
+#    stops the script.
+#    (|| exit: errexit does not apply inside $(...) in bash 3.2 on macOS.)
+[[ $(probe "$MODULES_DIR") == dir ]] \
+  || die "modules directory $MODULES_DIR not confirmed on the PBX; set PBX_MODULES_DIR"
+case $(probe "$MODULES_DIR/$MODULE_ID/module.json" || exit 1) in
+  file)    STATE=installed ;;
+  missing) STATE=absent ;;
+  *)       die "unexpected entry at $MODULES_DIR/$MODULE_ID/module.json" ;;
+esac
 log "$MODULE_ID is $STATE on the PBX"
 if [[ $STATE == installed ]]; then
-  [[ "$MODE" == --cycle ]] && die "--cycle refuses to run: $MODULE_ID is already installed and the cycle would delete its settings"
+  [[ "$MODE" == --cycle ]] && die "--cycle refuses to run: $MODULE_ID is already installed"
   [[ "$MODE" == --upgrade ]] || die "$MODULE_ID is already installed; pass --upgrade to install over it"
+fi
+if [[ "$MODE" == --cycle ]]; then
+  # Informational: settings kept by an earlier uninstall(keepSettings=true).
+  # The install restores them; the cycle's uninstall keeps them.
+  case $(probe "$MODULES_DIR/Backup/$MODULE_ID/db" || exit 1) in
+    dir)     log "retained settings found in Backup/$MODULE_ID/db: install restores them, the cycle keeps them" ;;
+    missing) log "no retained settings for $MODULE_ID" ;;
+    *)       die "unexpected entry at $MODULES_DIR/Backup/$MODULE_ID/db" ;;
+  esac
+  ACTIVE=$(api -G "$API/modules:getOperations")
+  [[ $(jq -r .result <<<"$ACTIVE") == true ]] || die "getOperations failed: $(jq -c .messages <<<"$ACTIVE")"
+  [[ $(jq -r '.data.active | length' <<<"$ACTIVE") == 0 ]] \
+    || die "--cycle refuses to run: a module operation is in progress: $(jq -c '.data.active' <<<"$ACTIVE")"
 fi
 
 # 3. Upload the zip through the Files API (Resumable.js protocol), one chunk.
@@ -115,16 +151,16 @@ FILE_PATH=$(jq -r '.data.filename? // empty' <<<"$UPLOAD")
 [[ -n "$FILE_PATH" ]] || die "upload answer has no data.filename"
 log "upload: $(jq -c '.data | {upload_id, d_status, filename}' <<<"$UPLOAD")"
 
-# 4. Wait until the chunks are merged.
-MERGED=
-for _ in $(seq 60); do
-  ST=$(api -G "$API/files:uploadStatus" --data-urlencode "resumableIdentifier=$FILE_ID")
+# 4. Wait until the chunks are merged (wall-clock deadline).
+DEADLINE=$(( SECONDS + MERGE_TIMEOUT ))
+while :; do
+  LEFT=$(remaining "$DEADLINE") || die "upload was not merged within $MERGE_TIMEOUT s"
+  ST=$(api --max-time "$LEFT" -G "$API/files:uploadStatus" --data-urlencode "resumableIdentifier=$FILE_ID")
   log "uploadStatus: $(jq -c '.data | {d_status, d_status_progress}' <<<"$ST")"
   [[ $(jq -r .result <<<"$ST") == true ]] || die "upload failed: $(jq -c .messages <<<"$ST")"
-  if [[ $(jq -r '.data.d_status' <<<"$ST") == UPLOAD_COMPLETE ]]; then MERGED=1; break; fi
+  [[ $(jq -r '.data.d_status' <<<"$ST") == UPLOAD_COMPLETE ]] && break
   sleep 1
 done
-[[ -n "$MERGED" ]] || die "upload was not merged within 60 s"
 
 # start_op <url> [curl args...]: POST a module command; sets OP or dies.
 # HTTP 409 (result=false) means another module operation is still running.
@@ -138,11 +174,13 @@ start_op() {
 }
 
 # wait_op <id> <operationId>: poll the operations journal until terminal and
-# require state=completed. Any valid {id} works, the lookup is by operationId.
+# require state=completed, within a wall-clock deadline of OP_TIMEOUT.
+# Any valid {id} works, the lookup is by operationId.
 wait_op() {
-  local id=$1 op=$2 st
-  for _ in $(seq 150); do
-    st=$(api -G "$API/modules/$id:getOperationStatus" --data-urlencode "operationId=$op")
+  local id=$1 op=$2 st left deadline=$(( SECONDS + OP_TIMEOUT ))
+  while :; do
+    left=$(remaining "$deadline") || die "operation $op is not finished after $OP_TIMEOUT s"
+    st=$(api --max-time "$left" -G "$API/modules/$id:getOperationStatus" --data-urlencode "operationId=$op")
     [[ $(jq -r .result <<<"$st") == true ]] || die "status request failed: $(jq -c .messages <<<"$st")"
     [[ $(jq -r '.data.operationId? // empty' <<<"$st") == "$op" ]] || die "status answer is not for $op: $(jq -c .data <<<"$st")"
     log "status: $(jq -c '.data | {moduleUniqueId, operation, state, stage, progress, terminal}' <<<"$st")"
@@ -153,7 +191,6 @@ wait_op() {
     fi
     sleep 2
   done
-  die "operation $op is not finished after 300 s"
 }
 
 # 5. Install. The status returns the real module id from module.json.
@@ -168,13 +205,15 @@ start_op "$API/modules/$MODULE_ID:enable"
 wait_op "$MODULE_ID" "$OP"
 log "enabled: $MODULE_ID"
 
-# 7. Smoke-test cycle. Reached only when the module was absent before the run,
-#    so uninstall with keepSettings=false removes only what this run created.
+# 7. Smoke-test cycle. Reached only when the module was not installed before
+#    the run. keepSettings=true: Core copies the module DB to Backup/<id>/db
+#    instead of deleting it, so settings that predate the run (restored from
+#    an earlier Backup by the install) are never destroyed.
 if [[ "$MODE" == --cycle ]]; then
   start_op "$API/modules/$MODULE_ID:disable"
   wait_op "$MODULE_ID" "$OP"
   log "disabled: $MODULE_ID"
-  start_op "$API/modules/$MODULE_ID:uninstall" -d keepSettings=false
+  start_op "$API/modules/$MODULE_ID:uninstall" -d keepSettings=true
   wait_op "$MODULE_ID" "$OP"
   log "uninstalled: $MODULE_ID"
 fi
